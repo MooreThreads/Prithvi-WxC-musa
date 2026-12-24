@@ -12,7 +12,19 @@ import numpy as np
 import xarray as xr
 import pandas as pd
 import torch
+try:
+    import torch_musa  # noqa: F401
+except ImportError:
+    pass
 from torch.utils.data import DataLoader
+
+
+def _get_device() -> torch.device:
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if hasattr(torch, "musa") and torch.musa.is_available():
+        return torch.device("musa")
+    return torch.device("cpu")
 
 from PrithviWxC.dataloaders.merra2_rollout import Merra2RolloutDataset
 from PrithviWxC.model import PrithviWxC
@@ -480,7 +492,8 @@ def make_forecast(
 
     print("Starting validation run.")
 
-    dev_batch = {k: v.to("cuda") for k, v in batch.items()}
+    device = next(model.parameters()).device
+    dev_batch = {k: v.to(device) for k, v in batch.items()}
 
     xlast = dev_batch["x"][:,1]
     dev_batch["lead_time"] = dev_batch["lead_time"][...,0]
@@ -560,7 +573,8 @@ def validation_run(
     assert len(validation_loader) == 1, "Expecting a single validation sample."
     assert rollout == 20, "Expecting 20 rollout steps."
 
-    lats = torch.from_numpy(lats.reshape(1, 1, lats.shape[0], 1)).to("cuda")
+    device = next(model.parameters()).device
+    lats = torch.from_numpy(lats.reshape(1, 1, lats.shape[0], 1)).to(device)
     lats = torch.pi * lats / 180.
     weights = torch.cos(lats).expand(1, len(variable_names), 360, 576)
 
@@ -613,8 +627,12 @@ def main(config: ExperimentConfig) -> None:
     torch.autograd.set_detect_anomaly(False)
     torch.jit.enable_onednn_fusion(True)
     
+    device = _get_device()
     random.seed(42 + 0)
-    torch.cuda.manual_seed(42 + 0)
+    if device.type == "cuda":
+        torch.cuda.manual_seed(42 + 0)
+    elif device.type == "musa" and hasattr(torch, "musa"):
+        torch.musa.manual_seed(42 + 0)
     torch.manual_seed(42 + 0)
     np.random.seed(42 + 0)
 
@@ -628,7 +646,7 @@ def main(config: ExperimentConfig) -> None:
     if "model_state" in state_dict:
         state_dict = state_dict["model_state"]
     model.load_state_dict(state_dict, strict=True)
-    model = model.to("cuda")
+    model = model.to(device)
 
     # Loss functions
     lats = np.linspace(-90, 90, 361)

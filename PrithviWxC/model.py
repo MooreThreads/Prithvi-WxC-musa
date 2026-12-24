@@ -181,7 +181,24 @@ class MultiheadAttention(nn.Module):
         )
 
         # Let us enforce either flash (A100+) or memory efficient attention.
-        if TORCH_VERSION > '2.3.0':
+        if q.device.type == "musa":
+            if TORCH_VERSION > "2.3.0":
+                if q.dtype in (torch.float16, torch.bfloat16) and q.shape[-1] % 8 == 0:
+                    musa_backends = [
+                        SDPBackend.FLASH_ATTENTION,
+                        SDPBackend.EFFICIENT_ATTENTION,
+                        SDPBackend.MATH,
+                    ]
+                else:
+                    musa_backends = [SDPBackend.MATH]
+                with sdpa_kernel(musa_backends):
+                    # x [B, H, S, C//H]
+                    x = F.scaled_dot_product_attention(
+                        q, k, v, dropout_p=self.dropout
+                    )
+            else:
+                x = F.scaled_dot_product_attention(q, k, v, dropout_p=self.dropout)
+        elif TORCH_VERSION > '2.3.0':
             with sdpa_kernel([SDPBackend.FLASH_ATTENTION, SDPBackend.EFFICIENT_ATTENTION]):
                 # x [B, H, S, C//H]
                 x = F.scaled_dot_product_attention(
@@ -195,7 +212,7 @@ class MultiheadAttention(nn.Module):
                 x = F.scaled_dot_product_attention(q, k, v, dropout_p=self.dropout)
 
         # x [B, S, C]
-        x = x.transpose(1, 2).view(B, S, C)
+        x = x.transpose(1, 2).reshape(B, S, C)
 
         # x [B, S, C]
         x = self.w_layer(x)
